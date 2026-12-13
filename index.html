@@ -1,0 +1,1220 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ninewe - polycut</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.5/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/p5/lib/p5.js"></script>
+<style>
+html, body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #111;
+}
+
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+canvas {
+  display: block;
+}
+</style>
+</head>
+<body>
+<script>
+let shape = [];
+let texture1;
+let textureLoaded = false;
+let leftR = -1;
+let rightR = 0;
+let split;
+let separation = 0;
+let score;
+let feedback = "";
+let totalScore = 0;
+let rounds;
+let roundsPlayed = 0;
+let screen = "home";
+let homeShape = [];
+let lastHomeShapeTime = 0;
+let selectedButton = "";
+let roomCode = "";
+let roomCodeActive = false;
+let playerName = "PLAYER";
+let nameEntry = "PLAYER";
+let playerNameActive = false;
+let peer = null;
+let connections = {};
+let multiplayer = false;
+let isHost = false;
+let myPlayerId = "";
+let players = [];
+let mySubmitted = false;
+let roomStatus = "";
+let liveRoundDeadline = 0;
+let chatMessages = [];
+let chatInput = "";
+let chatInputActive = false;
+
+let LIVE_ROUND_TIME = 20;
+let MAX_PLAYERS = 8;
+let avatarColors = ["#E6194B", "#3CB44B", "#FFE119", "#4363D8", "#F58231", "#911EB4", "#42D4F4", "#F032E6"];
+
+function preload() {
+  texture1 = loadImage("texture1.png", () => textureLoaded = true, () => console.error("Could not load texture1.png.") );
+}
+
+function setup() {
+  createCanvas(1200, 900);
+  noStroke();
+  textAlign(CENTER, CENTER);
+  textFont("Press Start 2p");
+  resizeGameCanvas();
+}
+
+function resizeGameCanvas() {
+  let canvasWidth = Math.min(windowWidth, windowHeight * 4 / 3);
+  let canvasHeight = canvasWidth * 3 / 4;
+  resizeCanvas(Math.floor(canvasWidth), Math.floor(canvasHeight));
+}
+function windowResized() { resizeGameCanvas(); }
+
+function draw() {
+  let scaleFactor = width / 1200;
+  push();
+  scale(scaleFactor);
+  if (screen === "home") {
+    drawHome();
+    pop();
+    return;
+  }
+  if (screen === "room") {
+    drawRoom();
+    pop();
+    return;
+  }
+  if (screen === "finished") {
+    drawFinished();
+    pop();
+    return;
+  }
+  if (!multiplayer && leftR === -1) {
+    leftR = floor(random(80)) + 10;
+    rightR = 100 - leftR;
+  }
+  drawCheckerboard();
+  needShape();
+  fill(0);
+  textSize(16);
+  textAlign(LEFT, CENTER);
+  text("ROUND: " + (roundsPlayed + 1) + "/" + rounds, 25, 40);
+  textAlign(CENTER, CENTER);
+  if (multiplayer) {
+    textSize(13);
+    text(players.filter(player => player.connected).length + "/8 PLAYERS", 600, 40);
+    textSize(10);
+    text("YOUR TOTAL: " + totalScore, 600, 66);
+  } else {
+    textSize(23);
+    text("Total score: " + totalScore, 600, 40);
+  }
+  if (multiplayer && liveRoundDeadline > 0 && split === undefined) {
+    let secondsLeft = max(0, (liveRoundDeadline - Date.now()) / 1000);
+    fill(0);
+    textSize(16);
+    text("TIME LEFT: " + secondsLeft.toFixed(1), 600, 100);
+    if (secondsLeft <= 0 && !mySubmitted) {
+      split = constrain(mouseX / scaleFactor, 0, 1200);
+      submitMultiplayerAnswer();
+    }
+  }
+  if (split === undefined) {
+    drawTexturedShape();
+    fill(255, 0, 0);
+    rect(mouseX / scaleFactor - 0.5, 100, 1, 700);
+    fill(leftR * 2.55, 0, 0);
+    textSize(40);
+    text(leftR + "%", 300, 800);
+    fill(rightR * 2.55, 0, 0);
+    text(rightR + "%", 900, 800);
+    if (multiplayer) {
+      fill(0);
+      textSize(12);
+      text(mySubmitted ? "YOUR SPLIT IS LOCKED IN" : "MOVE THE LINE, THEN CLICK", 600, 865);
+    }
+  } else {
+    drawSplitShape();
+    let leftPart = getHalf(true);
+    let rightPart = getHalf(false);
+    let leftArea = seeArea(leftPart);
+    let rightArea = seeArea(rightPart);
+    let totalArea = leftArea + rightArea;
+    let leftPercent = totalArea === 0 ? 0 : leftArea / totalArea * 100;
+    let rightPercent = totalArea === 0 ? 0 : rightArea / totalArea * 100;
+    fill(0);
+    textSize(40);
+    text(floor(leftArea), 300, 770);
+    text(floor(rightArea), 900, 770);
+    textSize(20);
+    text(nf(leftPercent, 0, 2) + "% (" + abs(round(100 * (leftPercent - leftR)) / 100) + "% " + (leftPercent > leftR ? "over" : "under") + ")", 300, 800 );
+    text(nf(rightPercent, 0, 2) + "% (" + abs(round(100 * (rightPercent - rightR)) / 100) + "% " + (rightPercent > rightR ? "over" : "under") + ")", 900, 800 );
+    score = calculateSplitScore();
+    feedback = getFeedback(score);
+    textSize(20);
+    text(feedback, 600, 840);
+    if (multiplayer) {
+      textSize(20);
+      text("YOUR SCORE: " + score, 300, 140);
+      drawMatchScoreList(1080, 160);
+      textSize(12);
+      if (mySubmitted && allPlayersSubmitted()) {
+        text("CLICK TO CONTINUE", 600, 885);
+      } else if (mySubmitted) {
+        text("WAITING FOR EVERYONE TO LOCK IN...", 600, 885);
+      } else {
+        text("CLICK TO LOCK IN YOUR SPLIT", 600, 885);
+      }
+    } else {
+      textSize(32);
+      text("Score: " + score, 600, 140);
+      textSize(18);
+      text("Click to play again", 600, 885);
+    }
+  }
+  pop();
+}
+
+function drawHome() {
+  drawMenuBackdrop();
+  drawLivePlayButton();
+  drawLivePlaySubButton(366, "CHOOSE NAME", "chooseName");
+  drawLivePlaySubButton(423, "CREATE ROOM+", "createRoom");
+  drawLivePlaySubButton(480, "JOIN ROOM", "joinRoom");
+  drawHomePlayButton();
+  drawHomeRoundButton(665, "4 ROUNDS", "round4");
+  drawHomeRoundButton(727, "8 ROUNDS", "round8");
+  drawHomeRoundButton(789, "12 ROUNDS", "round12");
+  drawTitleShape();
+  noStroke();
+  fill(0);
+  textSize(70);
+  text("- POLYCUT -", 600, 180);
+  stroke(255);
+  strokeWeight(2);
+  textSize(22);
+  text("HOW TO PLAY", 820, 450);
+  textSize(15);
+  text("Move the mouse to choose\nwhere to split the shape.\n\nClick to see how close your\nsplit is to the target.\n\nClick again for the next round.", 820, 575);
+  noStroke();
+}
+
+function drawRoom() {
+  drawCheckerboard();
+  drawTitleShape();
+  noStroke();
+  fill(0);
+  textAlign(CENTER, CENTER);
+  textSize(62);
+  text("- POLYCUT -", 600, 180);
+
+  textSize(14);
+  text("ROOM CODE", 300, 335);
+  textSize(36);
+  text(roomCode, 300, 380);
+  textAlign(LEFT, CENTER);
+  textSize(13);
+  text("PLAYERS (" + players.filter(player => player.connected).length + "/8)", 75, 435);
+
+  players.forEach((player, index) => {
+    let rowY = 475 + index * 29;
+    push();
+    translate(95, rowY);
+    drawPlayerAvatar(player.avatarShape, player.colorHex);
+    pop();
+    fill(player.connected ? 0 : 100);
+    textAlign(LEFT, CENTER);
+    textSize(10);
+    text(player.name, 130, rowY);
+    textAlign(CENTER, CENTER);
+    textSize(9);
+    text(player.id === myPlayerId ? "You" : "", 365, rowY);
+    textAlign(RIGHT, CENTER);
+    textSize(8);
+    text(player.isHost ? "(HOST)" : "", 545, rowY);
+  });
+
+  fill(0);
+  textAlign(CENTER, CENTER);
+  textSize(10);
+  text(roomStatus, 300, 715);
+
+  stroke(0);
+  strokeWeight(2);
+  fill(235, 235, 235, 225);
+  rect(620, 305, 550, 440);
+  noStroke();
+  fill(0);
+  textSize(15);
+  text("CHAT ROOM", 895, 340);
+  textAlign(LEFT, CENTER);
+  textSize(8);
+
+  chatMessages.slice(-10).forEach((message, index) => {
+    let rowY = 388 + index * 27;
+    let sender = players.find(player => player.id === message.playerId);
+    if (sender) {
+      push();
+      translate(650, rowY + 8);
+      drawPlayerAvatar(sender.avatarShape, sender.colorHex);
+      pop();
+    }
+    fill(0);
+    text(message.name + ": " + message.text, 675, rowY, 465, 24);
+  });
+
+  stroke(chatInputActive ? color(170, 35, 25) : color(0));
+  strokeWeight(2);
+  fill(255, 250, 220);
+  rect(650, 683, 390, 32);
+  noStroke();
+  fill(25, 25, 10);
+  textAlign(LEFT, CENTER);
+  textSize(8);
+  let shownInput = chatInput || "TYPE A MESSAGE";
+  while (shownInput.length && textWidth(shownInput) > 360) shownInput = shownInput.slice(1);
+  text(shownInput, 663, 699);
+  if (chatInputActive && frameCount % 60 < 30) {
+    text("_", min(663 + textWidth(shownInput), 1025), 699);
+  }
+
+  stroke(125, 95, 0);
+  strokeWeight(2);
+  fill(isHovering(1055, 1155, 683, 715) ? color(255, 242, 160) : color(255, 226, 90));
+  rect(1055, 683, 100, 32);
+  noStroke();
+  fill(25, 25, 10);
+  textAlign(CENTER, CENTER);
+  textSize(9);
+  text("SEND", 1105, 699);
+
+  if (isHost) {
+    stroke(25, 55, 75);
+    strokeWeight(3);
+    fill(players.filter(player => player.connected).length >= 2 ? color(90, 170, 200) : color(150));
+    rect(35, 760, 525, 45);
+    noStroke();
+    fill(0);
+    textSize(14);
+    text("START MATCH", 297, 782);
+  } else {
+    fill(0);
+    textSize(11);
+    text("WAITING FOR HOST TO START", 297, 782);
+  }
+
+  stroke(120, 25, 25);
+  strokeWeight(3);
+  fill(isHovering(35, 560, 820, 870) ? color(235, 130, 130) : color(210, 90, 90));
+  rect(35, 820, 525, 45);
+  noStroke();
+  fill(0);
+  textSize(13);
+  text("LEAVE ROOM", 297, 843);
+}
+
+function drawPlayerAvatar(shapePoints, hexColor) {
+  if (!shapePoints || shapePoints.length < 6) return;
+  push();
+  fill(hexColor);
+  noStroke();
+  beginShape();
+  for (let i = 0; i < shapePoints.length; i += 2) {
+    vertex(shapePoints[i], shapePoints[i + 1]);
+  }
+  endShape(CLOSE);
+  pop();
+}
+
+function drawMatchScoreList(x, y) {
+  push();
+  rectMode(CORNER);
+  stroke(0);
+  strokeWeight(2);
+  fill(235, 235, 235, 225);
+  rect(x - 115, y - 30, 230, 330);
+  noStroke();
+  textAlign(CENTER, CENTER);
+  fill(0);
+  textSize(12);
+  text("LEADERBOARD", x, y - 15);
+  let ranking = players.filter(player => player.connected).sort((a, b) => b.totalScore - a.totalScore);
+  ranking.forEach((player, index) => {
+    let rowY = y + 20 + index * 34;
+    push();
+    translate(x - 95, rowY);
+    drawPlayerAvatar(player.avatarShape, player.colorHex);
+    pop();
+    fill(player.colorHex);
+    textAlign(LEFT, CENTER);
+    textSize(8);
+    text((index + 1) + ". " + player.name, x - 78, rowY - 6);
+    textSize(7);
+    let scoreText = player.roundScore === null ? "WAITING" : "ROUND: " + player.roundScore;
+    text("TOTAL: " + player.totalScore + "  " + (player.ready ? "READY" : player.submitted ? "LOCKED" : scoreText), x - 78, rowY + 7);
+  });
+  pop();
+}
+
+function drawMenuBackdrop() {
+  drawCheckerboard();
+  if (!homeShape.length || millis() - lastHomeShapeTime > 3000) createHomeShape();
+  drawHomeShape();
+}
+function isHovering(xMin, xMax, yMin, yMax) {
+  let scaleFactor = width / 1200;
+  let x = mouseX / scaleFactor;
+  let y = mouseY / scaleFactor;
+  return x >= xMin && x <= xMax && y >= yMin && y <= yMax;
+}
+function drawLivePlayButton() {
+  stroke(125, 95, 0);
+  strokeWeight(4);
+  fill(255, 210, 0);
+  rect(0,0,420,580);
+  noStroke();
+  fill(30, 25, 0);
+  textAlign(CENTER, CENTER);
+  textSize(22);
+  text("LIVE PLAY", 205, 335);
+}
+function drawLivePlaySubButton(y, label, buttonId) {
+  let hovering = isHovering(45, 370, y, y + 42);
+  let selected = selectedButton === buttonId;
+  let offset = selected ? 3 : 0;
+  stroke(125, 95, 0);
+  strokeWeight(2);
+  fill(selected ? color(225, 170, 0) : hovering ? color(255, 242, 160) : color(255, 226, 90));
+  beginShape();
+  vertex(45, y + offset);
+  vertex(350, y + offset);
+  vertex(370, y + 42 + offset);
+  vertex(45, y + 42 + offset);
+  endShape(CLOSE);
+  noStroke();
+  fill(25, 25, 10);
+  textAlign(CENTER, CENTER);
+  textSize(12);
+  if (buttonId === "chooseName") {
+    textSize(8);
+    text(label, 105, y + 21 + offset);
+    stroke(playerNameActive ? color(170, 35, 25) : color(105, 85, 25));
+    strokeWeight(1.5);
+    fill(255, 250, 220);
+    rect(175, y + 8 + offset, 170, 26);
+    noStroke();
+    fill(25, 25, 10);
+    textAlign(LEFT, CENTER);
+    textSize(8);
+    let shownName = playerNameActive ? nameEntry : playerName;
+    text(shownName || "TYPE NAME", 182, y + 21 + offset);
+    if (playerNameActive && frameCount % 60 < 30) {
+      let cursorX = min(182 + textWidth(shownName), 335);
+      text("_", cursorX, y + 21 + offset);
+    }
+    textAlign(CENTER, CENTER);
+  } else if (buttonId === "joinRoom") {
+    textSize(8);
+    text(label, 105, y + 21 + offset);
+    for (let i = 0; i < 4; i++) {
+      let x = 178 + i * 39;
+      stroke(roomCodeActive && i === roomCode.length && roomCode.length < 4 ? color(190, 35, 25) : color(105, 85, 25));
+      strokeWeight(1.5);
+      fill(255, 250, 220);
+      rect(x, y + 8 + offset, 32, 26);
+      noStroke();
+      fill(25, 25, 10);
+      textSize(11);
+      text(roomCode[i] || "", x + 16, y + 21 + offset);
+    }
+  } else {
+    text(label, 205, y + 21 + offset);
+  }
+}
+
+function drawTitleShape() {
+  push();
+  translate(0, -100);
+  noStroke();
+  fill(255, 105, 180);
+  beginShape();
+  vertex(0, 0);
+  vertex(1200, 0);
+  vertex(1240, 35);
+  vertex(1320, 105);
+  vertex(1230, 185);
+  vertex(1300, 270);
+  vertex(1190, 365);
+  vertex(1000, 390);
+  vertex(820, 370);
+  vertex(650, 405);
+  vertex(450, 375);
+  vertex(250, 405);
+  vertex(60, 375);
+  vertex(-90, 390);
+  vertex(-35, 275);
+  vertex(-90, 185);
+  vertex(-25, 90);
+  endShape(CLOSE);
+  fill(255, 150, 30);
+  beginShape();
+  vertex(-35, 100);
+  vertex(1200, 100);
+  vertex(1240, 135);
+  vertex(1245, 250);
+  vertex(1140, 325);
+  vertex(985, 345);
+  vertex(815, 325);
+  vertex(650, 355);
+  vertex(475, 330);
+  vertex(285, 355);
+  vertex(95, 325);
+  vertex(-35, 345);
+  vertex(0, 260);
+  vertex(-45, 185);
+  endShape(CLOSE);
+  pop();
+}
+function drawHomePlayButton() {
+  stroke(25, 65, 85);
+  strokeWeight(4);
+  fill(65, 155, 190);
+  rect(0, 580, 420, 400);
+  noStroke();
+  fill(8, 25, 35);
+  textAlign(CENTER, CENTER);
+  textSize(22);
+  text("SINGLEPLAYER", 205, 620);
+}
+function drawHomeRoundButton(y, label, buttonId) {
+  let hovering = isHovering(45, 370, y, y + 44);
+  let selected = selectedButton === buttonId;
+  let offset = selected ? 3 : 0;
+  stroke(25, 65, 85);
+  strokeWeight(2);
+  fill(selected ? color(40, 120, 150) : hovering ? color(175, 220, 235) : color(125, 190, 210));
+  beginShape();
+  vertex(45, y + offset);
+  vertex(350, y + offset);
+  vertex(370, y + 44 + offset);
+  vertex(45, y + 44 + offset);
+  endShape(CLOSE);
+  noStroke();
+  fill(8, 25, 35);
+  textAlign(CENTER, CENTER);
+  textSize(13);
+  text(label, 205, y + 22 + offset);
+}
+
+function drawFinished() {
+  drawCheckerboard();
+  fill(0);
+  textSize(42);
+  text(multiplayer ? "MATCH COMPLETE" : "GAME COMPLETE", 600, 250);
+  if (multiplayer) {
+    let ranking = [...players].sort((a, b) => b.totalScore - a.totalScore);
+    textSize(14);
+    ranking.forEach((player, index) => {
+      let rowY = 340 + index * 38;
+      push();
+      translate(500, rowY);
+      drawPlayerAvatar(player.avatarShape, player.colorHex);
+      pop();
+      fill(player.colorHex);
+      text((index + 1) + ".  " + player.name + "   " + player.totalScore, 630, rowY);
+    });
+  } else {
+    textSize(28);
+    text("Total score: " + totalScore, 600, 410);
+  }
+  textSize(16);
+  text("Click to return home", 600, 750);
+}
+
+function sanitizePlayerName(value) {
+  let cleaned = String(value || "").trim().slice(0, 12);
+  return cleaned || "PLAYER";
+}
+
+function commitPlayerName() {
+  playerName = sanitizePlayerName(nameEntry);
+  nameEntry = playerName;
+  playerNameActive = false;
+}
+
+function generateRoomCode() {
+  let chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  let code = "";
+  for (let i = 0; i < 4; i++) {
+    code += chars.charAt(floor(random(chars.length)));
+  }
+  return code;
+}
+
+function createMultiplayerRoom() {
+  cleanupNetwork();
+  multiplayer = isHost = true;
+  myPlayerId = "";
+  players = [];
+  roomCode = generateRoomCode();
+  chatMessages = [];
+  chatInput = "";
+  chatInputActive = false;
+  roomStatus = "CREATING ROOM...";
+  roomCodeActive = false;
+  selectedButton = "createRoom";
+  screen = "room";
+  createHostPeer();
+}
+
+function createHostPeer(attempt = 0) {
+  peer = new Peer(roomCode);
+  peer.on("open", id => {
+    myPlayerId = id; 
+    players = [makePlayer(id, sanitizePlayerName(playerName), 0)];
+    players[0].isHost = true;
+    updateRoomStatus();
+  });
+  peer.on("connection", incoming => attachConnection(incoming));
+  peer.on("error", error => {
+    if (error.type === "unavailable-id" && attempt < 8) {
+      peer.destroy(); roomCode = generateRoomCode(); roomStatus = "CREATING ROOM...";
+      createHostPeer(attempt + 1);
+    } else {
+      roomStatus = error.type === "unavailable-id" ? "COULD NOT MAKE ROOM" : "CONNECTION ERROR";
+    }
+  });
+}
+function joinMultiplayerRoom() {
+  if (roomCode.length !== 4) {
+    roomStatus = "ENTER 4 CHARACTERS";
+    return;
+  }
+  cleanupNetwork();
+  multiplayer = true;
+  isHost = false;
+  players = [];
+  roomCode = roomCode.toUpperCase();
+  chatMessages = [];
+  chatInput = "";
+  chatInputActive = false;
+  roomStatus = "CONNECTING...";
+  roomCodeActive = false;
+  screen = "room";
+  peer = new Peer();
+  peer.on("open", id => {
+    myPlayerId = id; attachConnection(peer.connect(roomCode, {
+      reliable: true
+    }));
+  });
+  peer.on("error", error => {
+    roomStatus = error.type === "peer-unavailable" ? "ROOM NOT FOUND" : "CONNECTION ERROR";
+  });
+}
+
+function makePlayer(id, name, colorIndex) {
+  return {
+    id, 
+    name, 
+    totalScore: 0, 
+    roundScore: null, 
+    submitted: false, 
+    ready: false, 
+    connected: true,
+    colorIndex: colorIndex,
+    colorHex: avatarColors[colorIndex % avatarColors.length],
+    avatarShape: createSmallPolygon(),
+    isHost: false
+  };
+}
+
+function createSmallPolygon() {
+  let count = floor(random(6, 10));
+  let step = TWO_PI / count;
+  let startAngle = random(TWO_PI);
+  let points = [];
+  for (let i = 0; i < count; i++) {
+    let angle = startAngle + i * step + random(-step * 0.2, step * 0.2);
+    let radius = random(6, 12);
+    points.push(round(cos(angle) * radius), round(sin(angle) * radius));
+  }
+  return points;
+}
+
+function publicPlayers() {
+  return players.map(player => ({
+    ...player
+  }));
+}
+function activePlayers() {
+  return players.filter(player => player.connected);
+}
+
+function myPlayer() {
+  return players.find(player => player.id === myPlayerId);
+}
+
+function updateRoomStatus() {
+  roomStatus = activePlayers().length + "/8 PLAYERS CONNECTED";
+}
+
+function attachConnection(connection) {
+  let remoteId = connection.peer;
+  connections[remoteId] = connection;
+  connection.on("open", () => {
+    if (!isHost) connection.send({
+      type: "join", playerId: myPlayerId, name: sanitizePlayerName(playerName)
+    });
+  });
+  connection.on("data", message => {
+    if (!message || typeof message !== "object") return;
+    if (isHost) {
+      if (message.type === "join") {
+        if (screen !== "room") {
+          connection.send({
+            type: "started"
+          });
+          connection.close(); return;
+        }
+        if (activePlayers().length >= MAX_PLAYERS) {
+          connection.send({
+            type: "full"
+          });
+          connection.close(); return;
+        }
+        if (!players.some(player => player.id === remoteId)) {
+          let slot = players.length + 1;
+          let colorIndex = (slot - 1) % avatarColors.length;
+          let joiningName = sanitizePlayerName(message.name || "PLAYER " + slot);
+          players.push(makePlayer(remoteId, joiningName, colorIndex));
+        }
+        connection.send({
+          type: "welcome", playerId: remoteId, players: publicPlayers()
+        });
+        broadcast({
+          type: "roster", players: publicPlayers()
+        });
+        updateRoomStatus();
+      } else if (message.type === "chat" && screen === "room") {
+        let sender = players.find(player => player.id === remoteId);
+        let chatText = String(message.text || "").trim().slice(0, 48);
+        if (sender && chatText) {
+          addChatMessage(sender.name, chatText, sender.id);
+          broadcast({ type: "chat", playerId: sender.id, name: sender.name, text: chatText });
+        }
+      } else if (message.type === "answer" && message.roundIndex === roundsPlayed) {
+        recordPlayerAnswer(remoteId, message.score);
+      } else if (message.type === "readyNext" && message.roundIndex === roundsPlayed) {
+        let player = players.find(item => item.id === remoteId);
+        if (player) player.ready = true;
+        broadcastPlayers(); advanceMultiplayerRound();
+      }
+    } else {
+      if (message.type === "welcome" || message.type === "roster" || message.type === "players") {
+        players = message.players || players;
+        if (message.playerId) myPlayerId = message.playerId;
+        let me = myPlayer();
+        if (me) totalScore = me.totalScore;
+        updateRoomStatus();
+      } else if (message.type === "round") {
+        players = message.players || players;
+        let me = myPlayer();
+        if (me) totalScore = me.totalScore;
+        startMultiplayerRound(message);
+      } else if (message.type === "matchFinished") {
+        players = message.players || players;
+        let me = myPlayer();
+        if (me) totalScore = me.totalScore;
+        screen = "finished";
+      } else if (message.type === "chat" && screen === "room") {
+        addChatMessage(message.name, message.text, message.playerId);
+      } else if (message.type === "full") {
+        roomStatus = "ROOM FULL (8 PLAYERS MAX)";
+      } else if (message.type === "started") { roomStatus = "MATCH ALREADY STARTED"; }
+    }
+  });
+  connection.on("close", () => {
+    delete connections[remoteId];
+    if (isHost) {
+      players = players.filter(player => player.id !== remoteId); updateRoomStatus(); broadcastPlayers();
+      advanceMultiplayerRound();
+    } else if (!["ROOM FULL (8 PLAYERS MAX)", "MATCH ALREADY STARTED"].includes(roomStatus)) { roomStatus = "HOST DISCONNECTED";
+    }
+  });
+  connection.on("error", () => roomStatus = "CONNECTION ERROR");
+}
+function addChatMessage(name, message, playerId = "") {
+  chatMessages.push({ playerId, name, text: String(message || "").trim().slice(0, 48) });
+  if (chatMessages.length > 40) chatMessages.shift();
+}
+
+function sendChatMessage() {
+  let message = chatInput.trim().slice(0, 48);
+  if (screen !== "room" || !message) return;
+  chatInput = "";
+  if (isHost) {
+    addChatMessage(playerName, message, myPlayerId);
+    broadcast({ type: "chat", playerId: myPlayerId, name: playerName, text: message });
+  } else sendToHost({ type: "chat", text: message });
+}
+
+function sendToHost(message) {
+  let connection = Object.values(connections)[0];
+  if (connection && connection.open) connection.send(message);
+}
+function broadcast(message) {
+  Object.values(connections).forEach(connection => {
+    if (connection.open) connection.send(message);
+  });
+}
+function broadcastPlayers() {
+  if (isHost) broadcast({
+    type: "players", players: publicPlayers()
+  });
+}
+
+function startMultiplayerGame(roundCount) {
+  if (!isHost || activePlayers().length < 2) {
+    roomStatus = "NEED AT LEAST 2 PLAYERS";
+    return;
+  }
+  rounds = roundCount;
+  roundsPlayed = 0;
+  totalScore = 0;
+  players.forEach(player => {
+    player.totalScore = 0;
+    player.roundScore = null;
+    player.submitted = false;
+    player.ready = false;
+  });
+  startMultiplayerRound();
+}
+function startMultiplayerRound(data) {
+  if (data) {
+    rounds = data.rounds;
+    roundsPlayed = data.roundIndex;
+    shape = data.shape;
+    leftR = data.leftR;
+    rightR = data.rightR;
+    liveRoundDeadline = data.deadline;
+    if (data.players) players = data.players;
+  } else {
+    shape = createPolygon(600, 450);
+    leftR = floor(random(80)) + 10;
+    rightR = 100 - leftR;
+    liveRoundDeadline = Date.now() + LIVE_ROUND_TIME * 1000;
+    players.forEach(player => {
+      player.roundScore = null; player.submitted = false; player.ready = false;
+    });
+  }
+  split = undefined;
+  separation = 0;
+  score = undefined;
+  feedback = "";
+  mySubmitted = false;
+  let me = myPlayer();
+  if (me) totalScore = me.totalScore;
+  screen = "game";
+  if (isHost) {
+    broadcast({
+      type: "round", rounds, roundIndex: roundsPlayed, shape, leftR, rightR, deadline: liveRoundDeadline, players: publicPlayers()
+    });
+  }
+}
+function calculateSplitScore() {
+  let leftArea = seeArea(getHalf(true));
+  let rightArea = seeArea(getHalf(false));
+  let totalArea = leftArea + rightArea;
+  let leftPercent = totalArea === 0 ? 0 : leftArea / totalArea * 100;
+  return max(0, 1000 - round(abs(leftPercent - leftR) * 100));
+}
+function submitMultiplayerAnswer() {
+  if (mySubmitted || split === undefined) return;
+  score = calculateSplitScore();
+  totalScore += score;
+  mySubmitted = true;
+  let me = myPlayer();
+  if (me) {
+    me.totalScore = totalScore;
+    me.roundScore = score;
+    me.submitted = true;
+  }
+  if (isHost) {
+    broadcastPlayers();
+    advanceMultiplayerRound();
+  } else {
+    sendToHost({
+      type: "answer", roundIndex: roundsPlayed, score
+    });
+  }
+}
+function recordPlayerAnswer(playerId, playerScore) {
+  let player = players.find(item => item.id === playerId);
+  if (!player || player.submitted) return;
+  player.roundScore = playerScore;
+  player.totalScore += playerScore;
+  player.submitted = true;
+  broadcastPlayers();
+  advanceMultiplayerRound();
+}
+function allPlayersSubmitted() {
+  let connected = activePlayers();
+  return connected.length > 0 && connected.every(player => player.submitted);
+}
+function requestNextMultiplayerRound() {
+  let me = myPlayer();
+  if (!mySubmitted || !allPlayersSubmitted() || !me || me.ready) return;
+  me.ready = true;
+  if (isHost) {
+    broadcastPlayers();
+    advanceMultiplayerRound();
+  } else {
+    sendToHost({
+      type: "readyNext", roundIndex: roundsPlayed
+    });
+  }
+}
+function advanceMultiplayerRound() {
+  if (!isHost || screen === "finished" || !allPlayersSubmitted() || !activePlayers().every(player => player.ready)) return;
+  if (++roundsPlayed >= rounds) {
+    screen = "finished";
+    broadcast({
+      type: "matchFinished", players: publicPlayers()
+    });
+  } else {
+    startMultiplayerRound();
+  }
+}
+function cleanupNetwork() {
+  Object.values(connections).forEach(connection => connection.close());
+  connections = {};
+  if (peer) peer.destroy();
+  peer = null;
+}
+
+function createHomeShape() {
+  homeShape = createPolygon(850, 550);
+  lastHomeShapeTime = millis();
+}
+function createPolygon(centerX, centerY) {
+  let count = floor(random(10, 18));
+  let step = TWO_PI / count;
+  let startAngle = random(TWO_PI);
+  let points = [];
+  for (let i = 0; i < count; i++) {
+    let angle = startAngle + i * step + random(-step * 0.3, step * 0.3);
+    let radius = random(20, 300);
+    points.push(round(centerX + cos(angle) * radius), round(centerY + sin(angle) * radius));
+  }
+  return points;
+}
+
+function drawHomeShape() {
+  noStroke();
+  fill(0, 105, 0);
+  beginShape();
+  for (let i = 0; i < homeShape.length; i += 2) {
+    vertex(homeShape[i], homeShape[i + 1]);
+  }
+  endShape(CLOSE);
+}
+function drawCheckerboard() {
+  noStroke();
+  let tileSize = 50;
+  for (let y = 0; y < 900; y += tileSize) {
+    for (let x = 0; x < 1200; x += tileSize) {
+      fill((x / tileSize + y / tileSize) % 2 === 0 ? 200 : 190);
+      rect(x, y, tileSize, tileSize);
+    }
+  }
+}
+function needShape() {
+  if (!shape.length) shape = createPolygon(600, 450);
+}
+function makeShape() {
+  beginShape();
+  for (let i = 0; i < shape.length; i += 2) {
+    vertex(shape[i], shape[i + 1]);
+  }
+  endShape(CLOSE);
+}
+
+function drawTexturedShape() {
+  if (!textureLoaded) {
+    fill(0, 105, 0);
+    makeShape();
+    return;
+  }
+  let ctx = drawingContext;
+  ctx.save();
+  ctx.beginPath();
+  for (let i = 0; i < shape.length; i += 2) {
+    if (i === 0) {
+      ctx.moveTo(shape[i], shape[i + 1]);
+    } else {
+      ctx.lineTo(shape[i], shape[i + 1]);
+    }
+  }
+  ctx.closePath();
+  ctx.clip();
+  ctx.drawImage(texture1.canvas, 0, 0, 1200, 900);
+  ctx.restore();
+}
+function drawSplitShape() {
+  separation = min(separation + deltaTime * 0.4, 14);
+  drawHalf(true, -separation, [255, 0, 0]);
+  drawHalf(false, separation, [0, 0, 255]);
+}
+
+function getHalf(left) {
+  let clipped = [];
+  let points = shape.length / 2;
+  for (let i = 0; i < points; i++) {
+    let prev = (i + points - 1) % points;
+    let x1 = shape[prev * 2];
+    let y1 = shape[prev * 2 + 1];
+    let x2 = shape[i * 2];
+    let y2 = shape[i * 2 + 1];
+    let inside1 = left ? x1 <= split : x1 >= split;
+    let inside2 = left ? x2 <= split : x2 >= split;
+    if (inside1 !== inside2) {
+      let t = (split - x1) / (x2 - x1);
+      clipped.push([split, y1 + t * (y2 - y1)]);
+    }
+    if (inside2) {
+      clipped.push([x2, y2]);
+    }
+  }
+  return clipped;
+}
+function drawHalf(left, shift, fillColor) {
+  let clipped = getHalf(left);
+  if (clipped.length >= 3) {
+    fill(fillColor);
+    push();
+    translate(shift, 0);
+    beginShape();
+    for (let point of clipped) {
+      vertex(point[0], point[1]);
+    }
+    endShape(CLOSE);
+    pop();
+  } 
+}
+function seeArea(points) {
+  if (points.length < 3) return 0;
+  let area = 0;
+  let count = points.length;
+  for (let i = 0; i < count; i++) {
+    let next = (i + 1) % count;
+    let x1 = Array.isArray(points[i]) ? points[i][0] : points[i * 2];
+    let y1 = Array.isArray(points[i]) ? points[i][1] : points[i * 2 + 1];
+    let x2 = Array.isArray(points[next]) ? points[next][0] : points[next * 2];
+    let y2 = Array.isArray(points[next]) ? points[next][1] : points[next * 2 + 1];
+    area += x1 * y2 - x2 * y1;
+  }
+  return abs(area) / 2;
+}
+
+function getFeedback(currentScore) {
+  if (currentScore === 0) return "bro lock in";
+  if (currentScore < 250) return "at least you didnt get 0 points";
+  if (currentScore < 400) return "i guess thats okay..";
+  if (currentScore < 600) return "just a minor slip";
+  if (currentScore < 750) return "decent job";
+  if (currentScore < 850) return "good job";
+  if (currentScore < 900) return "yay thats not bad";
+  if (currentScore < 920) return "you're good at this";
+  if (currentScore < 940) return "how r u so good??";
+  if (currentScore < 960) return "legendary!";
+  if (currentScore < 980) return "how wonderful!!";
+  if (currentScore < 990) return "you're really tuff at this game!";
+  if (currentScore < 995) return "near perfect!!!";
+  if (currentScore < 998) return "was that a cheat or a guess??";
+  if (currentScore < 1000) return "perfect!! except u missed 1 pixel";
+  return "PerFecT!!!";
+}
+
+function keyPressed() {
+  if (screen === "room" && chatInputActive) {
+    if (keyCode === ENTER || key === "Enter") sendChatMessage();
+    else if (keyCode === BACKSPACE || keyCode === DELETE) chatInput = chatInput.slice(0, -1);
+    else if (/^[\x20-\x7E]$/.test(key) && chatInput.length < 48) chatInput += key;
+    return false;
+  }
+  if (screen !== "home") return;
+  if (playerNameActive) {
+    if (keyCode === ENTER || key === "Enter") {
+      commitPlayerName();
+      return false;
+    }
+    if (keyCode === BACKSPACE || keyCode === DELETE || key === "Backspace" || key === "Delete") {
+      nameEntry = nameEntry.slice(0, -1);
+      return false;
+    }
+    if (/^[a-z0-9 ]$/i.test(key) && nameEntry.length < 12) {
+      nameEntry += key;
+      return false;
+    }
+    return false;
+  }
+  if (!roomCodeActive) return;
+  if (keyCode === ENTER || key === "Enter") {
+    joinMultiplayerRoom();
+    return false;
+  }
+  if (keyCode === BACKSPACE || keyCode === DELETE || key === "Backspace" || key === "Delete") {
+    roomCode = roomCode.slice(0, -1);
+    return false;
+  }
+  if (/^[a-z0-9]$/i.test(key) && roomCode.length < 4) {
+    roomCode += key.toUpperCase();
+    return false;
+  }
+}
+
+function mousePressed() { 
+  let scaleFactor = width / 1200;
+  let mouseCanvasX = mouseX / scaleFactor;
+  let mouseCanvasY = mouseY / scaleFactor;
+  if (screen === "room") {
+    if (mouseCanvasX >= 650 && mouseCanvasX <= 1040 && mouseCanvasY >= 683 && mouseCanvasY <= 715) {
+      chatInputActive = true;
+      return;
+    }
+    if (mouseCanvasX >= 1055 && mouseCanvasX <= 1155 && mouseCanvasY >= 683 && mouseCanvasY <= 715) {
+      sendChatMessage();
+      chatInputActive = true;
+      return;
+    }
+    chatInputActive = false;
+    if (mouseCanvasX >= 35 && mouseCanvasX <= 560 && mouseCanvasY >= 820 && mouseCanvasY <= 870) {
+      cleanupNetwork();
+      multiplayer = false;
+      isHost = false;
+      players = [];
+      myPlayerId = "";
+      chatMessages = [];
+      chatInput = "";
+      chatInputActive = false;
+      screen = "home";
+      selectedButton = "";
+      roomStatus = "";
+      return;
+    }
+    if (isHost && mouseCanvasX >= 35 && mouseCanvasX <= 560 && mouseCanvasY >= 755 && mouseCanvasY <= 805) {
+      startMultiplayerGame(4);
+    }
+    return;
+  }
+  if (screen === "home") {
+    if (playerNameActive) commitPlayerName();
+    roomCodeActive = false;
+    playerNameActive = false;
+
+    if (mouseCanvasX >= 45 && mouseCanvasX <= 370 && mouseCanvasY >= 366 && mouseCanvasY <= 408) {
+      selectedButton = "chooseName";
+      nameEntry = playerName;
+      playerNameActive = true;
+      return;
+    }
+    if (mouseCanvasX >= 45 && mouseCanvasX <= 370 && mouseCanvasY >= 423 && mouseCanvasY <= 465) {
+      createMultiplayerRoom();
+      return;
+    }
+    if (mouseCanvasX >= 45 && mouseCanvasX <= 370 && mouseCanvasY >= 480 && mouseCanvasY <= 522) {
+      selectedButton = "joinRoom";
+      roomCode = "";
+      roomCodeActive = true;
+      roomStatus = "ENTER CODE, THEN PRESS ENTER";
+      return;
+    }
+    if (mouseCanvasX >= 45 && mouseCanvasX <= 370 && mouseCanvasY >= 665 && mouseCanvasY <= 709) {
+      selectedButton = "round4";
+      startGame(4);
+      return;
+    }
+    if (mouseCanvasX >= 45 && mouseCanvasX <= 370 && mouseCanvasY >= 727 && mouseCanvasY <= 771) {
+      selectedButton = "round8";
+      startGame(8);
+      return;
+    }
+    if (mouseCanvasX >= 45 && mouseCanvasX <= 370 && mouseCanvasY >= 789 && mouseCanvasY <= 833) {
+      selectedButton = "round12";
+      startGame(12);
+      return;
+    }
+    return;
+  }
+  if (screen === "finished") {
+    cleanupNetwork();
+    multiplayer = false;
+    isHost = false;
+    players = [];
+    myPlayerId = "";
+    screen = "home";
+    selectedButton = "";
+    roomStatus = "";
+    return;
+  }
+  if (split === undefined) {
+    split = constrain(mouseX / scaleFactor, 0, 1200);
+    if (multiplayer) submitMultiplayerAnswer();
+  } else if (multiplayer) {
+    requestNextMultiplayerRound();
+  } else {
+    totalScore += score || 0;
+    roundsPlayed++;
+    if (roundsPlayed >= rounds) {
+      screen = "finished";
+      return;
+    }
+    shape = [];
+    leftR = -1;
+    rightR = 0;
+    split = undefined;
+    separation = 0;
+    score = undefined;
+    feedback = "";
+  }
+} 
+
+function startGame(roundCount) {
+  cleanupNetwork();
+  multiplayer = false;
+  isHost = false;
+  roomCodeActive = false;
+  rounds = roundCount;
+  roundsPlayed = 0;
+  totalScore = 0;
+  shape = [];
+  leftR = -1;
+  rightR = 0;
+  split = undefined;
+  separation = 0;
+  score = undefined;
+  feedback = "";
+  screen = "game";
+}
+</script>
+</body>
+</html>
